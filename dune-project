@@ -19,5 +19,6 @@
   reason-react
   (ocaml
    (>= 5.3.0))
+  merlin
   (ocaml-lsp-server :with-dev-setup)
   (ocamlformat :with-dev-setup)))
