@@ -8,7 +8,6 @@ SRC := src/dune lib/dune $(wildcard src/*.ml) $(wildcard src/*.re) $(wildcard li
 $(REACT_APP): $(SRC)
 	$(DUNE) build @react
 
-
 .PHONY: build
 build: $(REACT_APP)
 
@@ -25,3 +24,7 @@ dual_n_back.opam: dune-project
 .PHONY: deps
 deps:	dual_n_back.opam
 	opam install . --deps-only --with-dev-setup --with-test
+
+.PHONY: watch
+watch:
+	$(DUNE) build @react --watch

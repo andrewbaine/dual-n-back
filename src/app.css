@@ -1,7 +1,71 @@
+.centering-container {
+    display: flex; /* Makes the body a flex container */
+    justify-content: center; /* Centers items horizontally */
+    align-items: center; /* Centers items vertically */
+    min-height: 100vh; /* Ensures the body takes full viewport height */
+    margin: 0; /* Removes default body margin */
+}
 
-span.n-back {
-    display: inline-block;
-    border: 1px solid;
-    height: 30px;
-    width: 30px;
+.centered-div {
+    /* Your div's styles (e.g., width, height, background-color) */
+    width: 360px;
+    /*     background-color: lightblue; */
+}
+
+.grid {
+    margin: 10px;
+    /* padding: 10px; */
+    display: grid;
+    gap: 1px;
+    background: #334155; /* line color */
+}
+
+.grid-2 {
+    grid-template-columns: 1fr 1fr;
+}
+
+.grid-3 {
+    grid-template-columns: 1fr 1fr 1fr;
+}
+
+.grid-4 {
+    grid-template-columns: 1fr 1fr 1fr 1fr;
+}
+
+.grid-5 {
+    grid-template-columns: 1fr 1fr 1fr 1fr 1fr;
+}
+
+.grid > div {
+    aspect-ratio: 1; /* <-- keeps each cell square */
+    display: grid;
+    place-items: center; /* center the “X” */
+    /*     border: 1px solid #1f2937; */
+    /* border-radius: 3px; */
+}
+
+div.cell {
+    background-color: white;
+    padding: 10px;
+}
+
+/**
+span#selected {
+    background-color: lightyellow;
+    border-radius: 10px;
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+*/
+
+span#selected {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 4px solid transparent; /* needed for the trick */
+    border-radius: 12px;
+    background:
+        linear-gradient(#0ea5e9, #0ea5e9) padding-box,
+        /* inside color */ linear-gradient(#334155, #334155) border-box; /* border color/gradient */
 }
