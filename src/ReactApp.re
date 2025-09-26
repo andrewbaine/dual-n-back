@@ -3,12 +3,20 @@
 let str = React.string;
 let arr = React.array;
 
-module CenteredBox = {
-  [@react.component]
-  let make = (~children) =>
-    <div className="centering-container">
-      <div className="centered-div"> children </div>
-    </div>;
+module Letters = {
+  let letters = [|"A", "I", "O", "U", "H", "R", "W", "Y", "X"|];
+};
+
+module Positions = {
+  let positions =
+    Array.init(
+      9,
+      i => {
+        let row = i / 3;
+        let col = i mod 3;
+        (row, col);
+      },
+    );
 };
 
 module Howl = {
@@ -90,73 +98,191 @@ let randomPositionExcluding: ((int, int)) => (int, int) =
     f();
   };
 
-module GamePlayScreen = {
-  [@react.component]
-  let make = (~turns=10, ~n, ~sounds) => {
-    let delay = 100;
-    let probability = Js.Math.sqrt(0.5);
-    let ((turns, sequence), setState) = React.useState(() => (turns, []));
+module Context = {
+  module Make = (S: {
+                   type t;
+                   let init: unit => t;
+                 }) => {
+    let context = React.createContext(S.init());
+    include React.Context;
 
-    let () =
-      React.useEffect1(
-        () =>
-          if (turns > 0) {
-            let timerId =
-              Js.Global.setTimeout(delay, ~f=() => {
-                setState(((turns, sequence)) => {
-                  let letterRepeat = Js.Math.random() < probability;
-                  let positionRepeat = Js.Math.random() < probability;
-                  let seq =
-                    switch (n) {
-                    | 3 =>
-                      switch (sequence) {
-                      | []
-                      | [_]
-                      | [_, _] => [
-                          (randomLetter(), randomPosition(), None),
-                          ...sequence,
-                        ]
-                      | [a, b, c, ...rest] =>
-                        let (l, p, _) = b;
-                        let (letter, position) =
-                          switch (letterRepeat, positionRepeat) {
-                          | (false, false) => (
-                              randomLetterExcluding(l),
-                              randomPositionExcluding(p),
-                            )
-                          | (false, true) => (randomLetterExcluding(l), p)
-                          | (true, false) => (l, randomPositionExcluding(p))
-                          | (true, true) => (l, p)
-                          };
-                        [(letter, position, None), a, b, c, ...rest];
-                      }
-                    | _ => Js.Exn.raiseError("n != 3")
-                    };
-                  (turns - 1, seq);
-                })
-              });
-            switch (sequence) {
-            | [(letter, _, _), ..._] =>
-              switch (Js.Dict.get(sounds, letter)) {
-              | None => Js.Exn.raiseError("no sound for " ++ letter)
-              | Some(sound) => sound |> Howl.play
-              }
-            | _ => ()
+    let make = React.Context.provider(context);
+
+    let useContext = () => {
+      React.useContext(context);
+    };
+  };
+};
+
+module SoundContext =
+  Context.Make({
+    type t = Js.Dict.t(Howl.t);
+    let init = () =>
+      Letters.letters
+      |> Array.map(x => (x, Howl.make({src: [|x ++ ".wav"|]})))
+      |> Js.Dict.fromArray;
+  });
+
+module CenteredBox = {
+  [@react.component]
+  let make = (~children) =>
+    <div className="centering-container">
+      <div className="centered-div"> children </div>
+    </div>;
+};
+let makeQuiz =
+    (
+      ~repeatProbability=1.0 -. 1.0 /. Js.Math.sqrt(2.0),
+      ~nBack=3,
+      ~length=22,
+      items,
+    ) => {
+  let nItems = Js.Array.length(items);
+  let result =
+    Array.init(length, _ => {items[Js.Math.random_int(0, nItems)]});
+  let rec f = i =>
+    if (i == length) {
+      ();
+    } else {
+      if (i < nBack) {
+        ();
+      } else {
+        let back = result[i - nBack];
+        if (Js.Math.random() < repeatProbability) {
+          result[i] = back;
+        } else {
+          let rec g = () =>
+            if (result[i] == back) {
+              result[i] = items[Js.Math.random_int(0, nItems)];
+              g();
+            } else {
+              ();
             };
-            Some(() => Js.Global.clearTimeout(timerId));
-          } else {
-            None;
-          },
-        [|turns|],
-      );
-    let position =
-      switch (sequence) {
-      | [] => None
-      | [x, ..._] =>
-        let (_, position, _) = x;
-        Some(position);
+          g();
+        };
       };
-    <CenteredBox> <Grid n selected=position /> </CenteredBox>;
+      f(i + 1);
+    };
+  f(0);
+  result;
+};
+
+Js.Console.log(
+  makeQuiz(~repeatProbability=0.75, ~nBack=4, ~length=10, [|"A", "B", "C"|]),
+);
+
+module Buttons = {
+  [@react.component]
+  let make = (~setPositionFlagged, ~setSoundFlagged) => {
+    <div id="buttons-container">
+      <div className="button-wrapper">
+        <button onClick={_ => {setSoundFlagged(b => !b)}}>
+          {"Sound" |> str}
+        </button>
+      </div>
+      <div className="button-wrapper">
+        <button onClick={_ => {setPositionFlagged(b => !b)}}>
+          {"Position" |> str}
+        </button>
+      </div>
+    </div>;
+  };
+};
+
+module GamePlayScreen = {
+  module State = {
+    type t =
+      | Init
+      | Start
+      | Gap
+      | Playing
+      | Done;
+  };
+
+  [@react.component]
+  let make = (~turns, ~n) => {
+    let sounds = React.useContext(SoundContext.context);
+    let letterQuiz = makeQuiz(~length=turns, Letters.letters);
+    let positionQuiz = makeQuiz(~length=turns, Positions.positions);
+    letterQuiz |> ignore;
+
+    let (turn, setTurn) = React.useState(() => 0);
+    let (guesses, setGuesses) = React.useState(() => []);
+    let (soundFlagged, setSoundFlagged) = React.useState(() => false);
+    let (positionFlagged, setPositionFlagged) = React.useState(() => false);
+    let (animationState, setAnimationState) =
+      React.useState(() => {State.Start});
+
+    let startDelay = 3000;
+    let playDelay = 3000;
+    let gapDelay = 500;
+
+    let (selectedPosition, setSelectedPosition) = React.useState(() => None);
+    let () =
+      React.useEffect2(
+        () => {
+          Js.Console.log4("turn", turn, "state", animationState);
+          switch (animationState) {
+          | Init =>
+            let timerId =
+              Js.Global.setTimeout(0, ~f=() => {
+                setAnimationState(_ => Start)
+              });
+            Some(() => Js.Global.clearTimeout(timerId));
+          | Start =>
+            let timerId =
+              Js.Global.setTimeout(startDelay, ~f=() => {
+                setAnimationState(_ => Playing)
+              });
+            Some(() => Js.Global.clearTimeout(timerId));
+          | Gap =>
+            setSelectedPosition(_ => None);
+            let nextTurn = turn + 1;
+            let timerId =
+              Js.Global.setTimeout(
+                gapDelay,
+                ~f=() => {
+                  setTurn(t => t + 1);
+                  setAnimationState(_ =>
+                    if (nextTurn < turns) {
+                      Playing;
+                    } else {
+                      Done;
+                    }
+                  );
+                  setGuesses(xs => {
+                    let x = (soundFlagged, positionFlagged);
+                    [x, ...xs];
+                  });
+                  setSoundFlagged(_ => false);
+                  setPositionFlagged(_ => false);
+                },
+              );
+            Some(() => Js.Global.clearTimeout(timerId));
+          | Playing =>
+            setSelectedPosition(_ => Some(positionQuiz[turn]));
+            switch (letterQuiz[turn] |> Js.Dict.get(sounds)) {
+            | Some(letter) => letter |> Howl.play
+            | None => Js.Exn.raiseError("no letter")
+            };
+            let timerId =
+              Js.Global.setTimeout(playDelay, ~f=() => {
+                setAnimationState(_ => Gap)
+              });
+            Some(() => Js.Global.clearTimeout(timerId));
+          | Done =>
+            let guesses = guesses |> List.rev |> Array.of_list;
+            Js.Console.log(guesses);
+            None;
+          };
+        },
+        (turn, animationState),
+      );
+
+    <CenteredBox>
+      <Grid n selected=selectedPosition />
+      <Buttons setPositionFlagged setSoundFlagged />
+    </CenteredBox>;
   };
 };
 
@@ -177,11 +303,11 @@ module NotFound = {
   };
 };
 
-module Sound = {
-  let letters =
-    ["A", "I", "O", "U", "H", "R", "W", "Y", "X"]
-    |> List.map(x => (x, Howl.make({src: [|x ++ ".wav"|]})))
-    |> Js.Dict.fromList;
+module URLSearchParams = {
+  type t;
+  [@mel.new] external make: string => t = "URLSearchParams";
+  [@mel.send] [@mel.return nullable]
+  external get: (t, string) => option(string) = "get";
 };
 
 module App = {
@@ -193,10 +319,17 @@ module App = {
 
   [@react.component]
   let make = () => {
-    let sounds =
-      ["A", "I", "O", "U", "H", "R", "W", "Y", "X"]
-      |> List.map(x => (x, Howl.make({src: [|x ++ ".wav"|]})))
-      |> Js.Dict.fromList;
+    let url = ReasonReactRouter.useUrl();
+    let params = url.search |> URLSearchParams.make;
+    Js.Console.log2("url", params);
+    let n =
+      URLSearchParams.get(params, "n")->Option.bind(int_of_string_opt)
+      |> Option.value(~default=3);
+    let turns =
+      URLSearchParams.get(params, "turns")->Option.bind(int_of_string_opt)
+      |> Option.value(~default=23);
+
+    Js.Console.log2("n", n);
     let (state, setState) = React.useState(() => State.Begin);
     switch (state) {
     | Begin =>
@@ -208,7 +341,7 @@ module App = {
         }}>
         {"Begin" |> str}
       </button>
-    | Playing => <div> <GamePlayScreen n=3 sounds /> </div>
+    | Playing => <div> <GamePlayScreen n turns /> </div>
     };
   };
 };
