@@ -3,11 +3,27 @@
 let str = React.string;
 let arr = React.array;
 
+module Params = {
+  let n = params =>
+    URLSearchParams.get(params, "n")->Option.bind(int_of_string_opt)
+    |> Option.value(~default=3);
+  let turns = params =>
+    URLSearchParams.get(params, "turns")->Option.bind(int_of_string_opt)
+    |> Option.value(~default=23);
+};
+
 module Letters = {
   let letters = [|"A", "I", "O", "U", "H", "R", "W", "Y", "X"|];
 };
 
 module Positions = {
+  let encode = ((a, b)) => string_of_int(a) ++ string_of_int(b);
+  let decode = s => {
+    (
+      s |> StringLabels.sub(~pos=0, ~len=1),
+      s |> StringLabels.sub(~pos=1, ~len=1),
+    );
+  };
   let positions =
     Array.init(
       9,
@@ -101,9 +117,9 @@ let randomPositionExcluding: ((int, int)) => (int, int) =
 module Context = {
   module Make = (S: {
                    type t;
-                   let init: unit => t;
+                   let default: t;
                  }) => {
-    let context = React.createContext(S.init());
+    let context = React.createContext(S.default);
     include React.Context;
 
     let make = React.Context.provider(context);
@@ -117,7 +133,7 @@ module Context = {
 module SoundContext =
   Context.Make({
     type t = Js.Dict.t(Howl.t);
-    let init = () =>
+    let default =
       Letters.letters
       |> Array.map(x => (x, Howl.make({src: [|x ++ ".wav"|]})))
       |> Js.Dict.fromArray;
@@ -167,10 +183,6 @@ let makeQuiz =
   result;
 };
 
-Js.Console.log(
-  makeQuiz(~repeatProbability=0.75, ~nBack=4, ~length=10, [|"A", "B", "C"|]),
-);
-
 module Buttons = {
   [@react.component]
   let make = (~setPositionFlagged, ~setSoundFlagged) => {
@@ -189,10 +201,29 @@ module Buttons = {
   };
 };
 
+module SearchParamsContext =
+  Context.Make({
+    type t = URLSearchParams.t;
+    let default = URLSearchParams.make("");
+  });
+
+module PathContext =
+  Context.Make({
+    type t = list(string);
+    let default = [];
+  });
+
+module AnchorContext =
+  Context.Make({
+    type t = string;
+    let default = "";
+  });
+
 module GamePlayScreen = {
   module State = {
     type t =
-      | Init
+      | WaitingForStart
+      | Countdown(int)
       | Start
       | Gap
       | Playing
@@ -200,19 +231,24 @@ module GamePlayScreen = {
   };
 
   [@react.component]
-  let make = (~turns, ~n) => {
+  let make = () => {
+    let params = SearchParamsContext.useContext();
+    let turns = Params.turns(params);
+    let n = Params.n(params);
     let sounds = React.useContext(SoundContext.context);
-    let letterQuiz = makeQuiz(~length=turns, Letters.letters);
-    let positionQuiz = makeQuiz(~length=turns, Positions.positions);
-    letterQuiz |> ignore;
+    let (letterQuiz, _) =
+      React.useState(() => makeQuiz(~length=turns, Letters.letters));
+    let (positionQuiz, _) =
+      React.useState(() => makeQuiz(~length=turns, Positions.positions));
 
     let (turn, setTurn) = React.useState(() => 0);
     let (guesses, setGuesses) = React.useState(() => []);
     let (soundFlagged, setSoundFlagged) = React.useState(() => false);
     let (positionFlagged, setPositionFlagged) = React.useState(() => false);
     let (animationState, setAnimationState) =
-      React.useState(() => {State.Start});
+      React.useState(() => {State.WaitingForStart});
 
+    let countdownDelay = 1000;
     let startDelay = 3000;
     let playDelay = 3000;
     let gapDelay = 500;
@@ -221,12 +257,17 @@ module GamePlayScreen = {
     let () =
       React.useEffect2(
         () => {
-          Js.Console.log4("turn", turn, "state", animationState);
           switch (animationState) {
-          | Init =>
+          | WaitingForStart => None
+          | Countdown(n) =>
+            let nextState =
+              switch (n) {
+              | 0 => State.Start
+              | _ => Countdown(n - 1)
+              };
             let timerId =
-              Js.Global.setTimeout(0, ~f=() => {
-                setAnimationState(_ => Start)
+              Js.Global.setTimeout(countdownDelay, ~f=() => {
+                setAnimationState(_ => nextState)
               });
             Some(() => Js.Global.clearTimeout(timerId));
           | Start =>
@@ -254,14 +295,16 @@ module GamePlayScreen = {
                     let x = (soundFlagged, positionFlagged);
                     [x, ...xs];
                   });
-                  setSoundFlagged(_ => false);
-                  setPositionFlagged(_ => false);
                 },
               );
             Some(() => Js.Global.clearTimeout(timerId));
           | Playing =>
+            let letter = letterQuiz[turn];
             setSelectedPosition(_ => Some(positionQuiz[turn]));
-            switch (letterQuiz[turn] |> Js.Dict.get(sounds)) {
+            setSoundFlagged(_ => false);
+            setPositionFlagged(_ => false);
+
+            switch (letter |> Js.Dict.get(sounds)) {
             | Some(letter) => letter |> Howl.play
             | None => Js.Exn.raiseError("no letter")
             };
@@ -271,17 +314,54 @@ module GamePlayScreen = {
               });
             Some(() => Js.Global.clearTimeout(timerId));
           | Done =>
-            let guesses = guesses |> List.rev |> Array.of_list;
-            Js.Console.log(guesses);
+            params
+            |> URLSearchParams.set(
+                 ~name="letters",
+                 ~value=
+                   letterQuiz |> Array.to_list |> StringLabels.concat(~sep=""),
+               );
+
+            params
+            |> URLSearchParams.set(
+                 ~name="guesses",
+                 ~value=
+                   guesses
+                   |> List.rev_map(
+                        fun
+                        | (false, false) => "0"
+                        | (false, true) => "1"
+                        | (true, false) => "2"
+                        | (true, true) => "3",
+                      )
+                   |> StringLabels.concat(~sep=""),
+               );
+
+            positionQuiz
+            |> ArrayLabels.iter(~f=p => {
+                 params
+                 |> URLSearchParams.append(
+                      ~name="p",
+                      ~value=p |> Positions.encode,
+                    )
+               });
+
+            ReasonReactRouter.push(
+              "/results?" ++ (params |> URLSearchParams.toString),
+            );
             None;
-          };
+          }
         },
         (turn, animationState),
       );
 
     <CenteredBox>
       <Grid n selected=selectedPosition />
-      <Buttons setPositionFlagged setSoundFlagged />
+      {switch (animationState) {
+       | WaitingForStart =>
+         <button onClick={_ => {setAnimationState(_ => Countdown(3))}} />
+       | Countdown(n) => n |> string_of_int |> str
+       | _ => <Buttons setPositionFlagged setSoundFlagged />
+       }}
     </CenteredBox>;
   };
 };
@@ -303,46 +383,22 @@ module NotFound = {
   };
 };
 
-module URLSearchParams = {
-  type t;
-  [@mel.new] external make: string => t = "URLSearchParams";
-  [@mel.send] [@mel.return nullable]
-  external get: (t, string) => option(string) = "get";
-};
-
 module App = {
-  module State = {
-    type t =
-      | Begin
-      | Playing;
-  };
-
   [@react.component]
   let make = () => {
     let url = ReasonReactRouter.useUrl();
     let params = url.search |> URLSearchParams.make;
-    Js.Console.log2("url", params);
-    let n =
-      URLSearchParams.get(params, "n")->Option.bind(int_of_string_opt)
-      |> Option.value(~default=3);
-    let turns =
-      URLSearchParams.get(params, "turns")->Option.bind(int_of_string_opt)
-      |> Option.value(~default=23);
 
-    Js.Console.log2("n", n);
-    let (state, setState) = React.useState(() => State.Begin);
-    switch (state) {
-    | Begin =>
-      <button
-        onClick={_ => {
-          let _ =
-            Js.Global.setTimeout(~f=() => {setState(_ => Playing)}, 500);
-          ();
-        }}>
-        {"Begin" |> str}
-      </button>
-    | Playing => <div> <GamePlayScreen n turns /> </div>
-    };
+    <SearchParamsContext value=params>
+      <PathContext value={url.path}>
+        <AnchorContext value={url.hash}>
+          {switch (url.path) {
+           | ["play"] => <div> <GamePlayScreen /> </div>
+           | _ => <NotFound />
+           }}
+        </AnchorContext>
+      </PathContext>
+    </SearchParamsContext>;
   };
 };
 
