@@ -4,7 +4,6 @@
 
 (generate_opam_files true)
 
-
 (package
  (license MIT)
  (homepage "tbd")
@@ -16,6 +15,7 @@
  (depends
   dune
   melange
+  melange-webapi
   reason-react
   (ocaml
    (>= 5.3.0))

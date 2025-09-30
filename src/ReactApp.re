@@ -3,27 +3,35 @@
 let str = React.string;
 let arr = React.array;
 
-module Params = {
-  let n = params =>
-    URLSearchParams.get(params, "n")->Option.bind(int_of_string_opt)
-    |> Option.value(~default=3);
-  let turns = params =>
-    URLSearchParams.get(params, "turns")->Option.bind(int_of_string_opt)
-    |> Option.value(~default=23);
-};
-
 module Letters = {
+  type t = string;
   let letters = [|"A", "I", "O", "U", "H", "R", "W", "Y", "X"|];
 };
 
-module Positions = {
-  let encode = ((a, b)) => string_of_int(a) ++ string_of_int(b);
-  let decode = s => {
-    (
-      s |> StringLabels.sub(~pos=0, ~len=1),
-      s |> StringLabels.sub(~pos=1, ~len=1),
-    );
+module Params = {};
+
+module GameSettings = {
+  type t = {
+    n: int,
+    turns: int,
   };
+  let make = (~n=3, ~turns=20, ()) => {
+    {
+      n,
+      turns,
+    };
+  };
+  let ofParams = params => {
+    let n = URLSearchParams.get(params, "n")->Option.bind(int_of_string_opt);
+    let turns =
+      URLSearchParams.get(params, "turns")->Option.bind(int_of_string_opt);
+
+    make(~n?, ~turns?, ());
+  };
+};
+
+module Positions = {
+  type t = (int, int);
   let positions =
     Array.init(
       9,
@@ -77,43 +85,6 @@ module Grid = {
   };
 };
 
-let randomPosition = () => {
-  let side = 3;
-  (Js.Math.random_int(0, side), Js.Math.random_int(0, side));
-};
-
-let randomLetter = () => {
-  let letters = "AIOUHRWYX";
-  let index = Js.Math.random_int(0, Js.String.length(letters));
-  letters |> StringLabels.sub(~pos=index, ~len=1);
-};
-
-let randomLetterExcluding: string => string =
-  letter => {
-    let rec f = () => {
-      let x = randomLetter();
-      if (x == letter) {
-        f();
-      } else {
-        x;
-      };
-    };
-    f();
-  };
-
-let randomPositionExcluding: ((int, int)) => (int, int) =
-  position => {
-    let rec f = () => {
-      let x = randomPosition();
-      if (x == position) {
-        f();
-      } else {
-        x;
-      };
-    };
-    f();
-  };
-
 module Context = {
   module Make = (S: {
                    type t;
@@ -129,6 +100,36 @@ module Context = {
     };
   };
 };
+
+module StateContext = {
+  module Make = (S: {
+                   type t;
+                   let default: t;
+                 }) =>
+    Context.Make({
+      type t = (S.t, (S.t => S.t) => unit);
+      let default = (S.default, _ => ());
+    });
+};
+
+module GuessContext =
+  StateContext.Make({
+    type t = array((bool, bool));
+    let default = [||];
+  });
+
+module SettingsContext =
+  StateContext.Make({
+    type t = GameSettings.t;
+    let default = GameSettings.make();
+  });
+
+module QuizContext =
+  Context.Make({
+    type s = array(((int, int), string));
+    type t = (s, (s => s) => unit);
+    let default = ([||], _ => ());
+  });
 
 module SoundContext =
   Context.Make({
@@ -185,27 +186,41 @@ let makeQuiz =
 
 module Buttons = {
   [@react.component]
-  let make = (~setPositionFlagged, ~setSoundFlagged) => {
+  let make = (~onClickSound, ~onClickPosition) => {
+    React.useEffect0(() => {
+      let target = Webapi.Dom.Window.asEventTarget(Webapi.Dom.window);
+      let handler = event => {
+        switch (event |> Webapi.Dom.KeyboardEvent.key) {
+        | "a"
+        | "s"
+        | "d"
+        | "f"
+        | "g" => onClickSound()
+        | "h"
+        | "j"
+        | "k"
+        | "l"
+        | ";" => onClickPosition()
+        | _ => ()
+        };
+      };
+      target |> Webapi.Dom.EventTarget.addKeyUpEventListener(handler);
+
+      Some(
+        () =>
+          target |> Webapi.Dom.EventTarget.removeKeyUpEventListener(handler),
+      );
+    });
     <div id="buttons-container">
       <div className="button-wrapper">
-        <button onClick={_ => {setSoundFlagged(b => !b)}}>
-          {"Sound" |> str}
-        </button>
+        <button onClick={_ => onClickSound()}> {"Sound" |> str} </button>
       </div>
       <div className="button-wrapper">
-        <button onClick={_ => {setPositionFlagged(b => !b)}}>
-          {"Position" |> str}
-        </button>
+        <button onClick={_ => onClickPosition()}> {"Position" |> str} </button>
       </div>
     </div>;
   };
 };
-
-module SearchParamsContext =
-  Context.Make({
-    type t = URLSearchParams.t;
-    let default = URLSearchParams.make("");
-  });
 
 module PathContext =
   Context.Make({
@@ -232,14 +247,10 @@ module GamePlayScreen = {
 
   [@react.component]
   let make = () => {
-    let params = SearchParamsContext.useContext();
-    let turns = Params.turns(params);
-    let n = Params.n(params);
-    let sounds = React.useContext(SoundContext.context);
-    let (letterQuiz, _) =
-      React.useState(() => makeQuiz(~length=turns, Letters.letters));
-    let (positionQuiz, _) =
-      React.useState(() => makeQuiz(~length=turns, Positions.positions));
+    let guessContext = GuessContext.useContext();
+    let (settings, _) = SettingsContext.useContext();
+    let sounds = SoundContext.useContext();
+    let (quiz, setQuiz) = QuizContext.useContext();
 
     let (turn, setTurn) = React.useState(() => 0);
     let (guesses, setGuesses) = React.useState(() => []);
@@ -271,6 +282,13 @@ module GamePlayScreen = {
               });
             Some(() => Js.Global.clearTimeout(timerId));
           | Start =>
+            setQuiz(_ =>
+              ArrayLabels.map2(
+                ~f=(position, letter) => (position, letter),
+                makeQuiz(~length=settings.turns, Positions.positions),
+                makeQuiz(~length=settings.turns, Letters.letters),
+              )
+            );
             let timerId =
               Js.Global.setTimeout(startDelay, ~f=() => {
                 setAnimationState(_ => Playing)
@@ -285,7 +303,7 @@ module GamePlayScreen = {
                 ~f=() => {
                   setTurn(t => t + 1);
                   setAnimationState(_ =>
-                    if (nextTurn < turns) {
+                    if (nextTurn < settings.turns) {
                       Playing;
                     } else {
                       Done;
@@ -299,8 +317,8 @@ module GamePlayScreen = {
               );
             Some(() => Js.Global.clearTimeout(timerId));
           | Playing =>
-            let letter = letterQuiz[turn];
-            setSelectedPosition(_ => Some(positionQuiz[turn]));
+            let (position, letter) = quiz[turn];
+            setSelectedPosition(_ => Some(position));
             setSoundFlagged(_ => false);
             setPositionFlagged(_ => false);
 
@@ -314,40 +332,10 @@ module GamePlayScreen = {
               });
             Some(() => Js.Global.clearTimeout(timerId));
           | Done =>
-            params
-            |> URLSearchParams.set(
-                 ~name="letters",
-                 ~value=
-                   letterQuiz |> Array.to_list |> StringLabels.concat(~sep=""),
-               );
+            let (_, set) = guessContext;
+            set(_ => guesses |> List.rev |> Array.of_list);
 
-            params
-            |> URLSearchParams.set(
-                 ~name="guesses",
-                 ~value=
-                   guesses
-                   |> List.rev_map(
-                        fun
-                        | (false, false) => "0"
-                        | (false, true) => "1"
-                        | (true, false) => "2"
-                        | (true, true) => "3",
-                      )
-                   |> StringLabels.concat(~sep=""),
-               );
-
-            positionQuiz
-            |> ArrayLabels.iter(~f=p => {
-                 params
-                 |> URLSearchParams.append(
-                      ~name="p",
-                      ~value=p |> Positions.encode,
-                    )
-               });
-
-            ReasonReactRouter.push(
-              "/results?" ++ (params |> URLSearchParams.toString),
-            );
+            ReasonReactRouter.push("/results");
             None;
           }
         },
@@ -355,24 +343,20 @@ module GamePlayScreen = {
       );
 
     <CenteredBox>
-      <Grid n selected=selectedPosition />
+      <Grid n={settings.n} selected=selectedPosition />
       {switch (animationState) {
        | WaitingForStart =>
-         <button onClick={_ => {setAnimationState(_ => Countdown(3))}} />
+         <button onClick={_ => {setAnimationState(_ => Countdown(3))}}>
+           {"Begin" |> str}
+         </button>
        | Countdown(n) => n |> string_of_int |> str
-       | _ => <Buttons setPositionFlagged setSoundFlagged />
+       | _ =>
+         <Buttons
+           onClickPosition={() => setPositionFlagged(x => !x)}
+           onClickSound={() => setSoundFlagged(x => !x)}
+         />
        }}
     </CenteredBox>;
-  };
-};
-
-module GameSettings = {
-  type t = {
-    gameLength: int,
-    numLetters: int,
-    side: int,
-    n: int,
-    duration: int,
   };
 };
 
@@ -383,67 +367,36 @@ module NotFound = {
   };
 };
 
+module ResultsPage = {
+  [@react.component]
+  let make = () => {
+    <p />;
+  };
+};
+
 module App = {
   [@react.component]
   let make = () => {
     let url = ReasonReactRouter.useUrl();
-    let params = url.search |> URLSearchParams.make;
+    let settings =
+      React.useState(() =>
+        url.search |> URLSearchParams.make |> GameSettings.ofParams
+      );
+    let quizState = React.useState(() => [||]);
 
-    <SearchParamsContext value=params>
-      <PathContext value={url.path}>
-        <AnchorContext value={url.hash}>
-          {switch (url.path) {
-           | ["play"] => <div> <GamePlayScreen /> </div>
-           | _ => <NotFound />
-           }}
-        </AnchorContext>
-      </PathContext>
-    </SearchParamsContext>;
-  };
-};
-
-module Tmp = {
-  let style =
-    ReactDOM.Style.make(~fontSize="1.5em", ~display="flex", ~gap="0.5em", ());
-
-  [@react.component]
-  let make = () => {
-    <div>
-      {[
-         "a",
-         "b",
-         "c",
-         "d",
-         "e",
-         "f",
-         "g",
-         "h",
-         "i",
-         "j",
-         "k",
-         "l",
-         "m",
-         "n",
-         "o",
-         "p",
-         "q",
-         "r",
-         "s",
-         "t",
-         "u",
-         "v",
-         "w",
-         "x",
-         "y",
-         "z",
-         "Hello " ++ "Andrew" ++ "!",
-         "J",
-         "ex",
-       ]
-       |> List.map(text => <div key=text style> {str(text)} </div>)
-       |> Array.of_list
-       |> arr}
-    </div>;
+    <SettingsContext value=settings>
+      <QuizContext value=quizState>
+        <PathContext value={url.path}>
+          <AnchorContext value={url.hash}>
+            {switch (url.path) {
+             | ["play"] => <GamePlayScreen />
+             | ["results"] => <ResultsPage />
+             | _ => <NotFound />
+             }}
+          </AnchorContext>
+        </PathContext>
+      </QuizContext>
+    </SettingsContext>;
   };
 };
 
