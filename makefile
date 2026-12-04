@@ -34,3 +34,8 @@ deps:	dual_n_back.opam
 .PHONY: watch
 watch:
 	$(DUNE) build @react --watch
+
+.PHONY: clean
+clean:
+	$(DUNE) clean
+	rm -rf dist
