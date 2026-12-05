@@ -1,4 +1,3 @@
-.PHONY: serve
 
 DUNE := opam exec -- dune
 REACT_APP := _build/default/src/output/src/ReactApp.js
@@ -11,6 +10,7 @@ $(REACT_APP): $(SRC)
 .PHONY: build
 build: $(REACT_APP)
 
+.PHONY: serve
 serve: $(REACT_APP)
 	npx webpack serve --open --mode development --entry ./$(REACT_APP)
 

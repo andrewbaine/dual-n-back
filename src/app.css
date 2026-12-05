@@ -1,3 +1,11 @@
+body {
+    background-color: aliceblue;
+}
+
+h1 {
+    text-align: center;
+}
+
 .centering-container {
     display: flex; /* Makes the body a flex container */
     justify-content: center; /* Centers items horizontally */
@@ -59,7 +67,7 @@ button {
 }
 
 div.cell {
-    background-color: white;
+    background-color: lightgoldenrodyellow;
     padding: 10px;
 }
 
@@ -82,4 +90,20 @@ span#selected {
     background:
         linear-gradient(#0ea5e9, #0ea5e9) padding-box,
         /* inside color */ linear-gradient(#334155, #334155) border-box; /* border color/gradient */
+}
+
+.same-true.correct-true {
+    background: lightgreen;
+}
+.same-true.correct-false {
+    background: lightpink;
+}
+
+tr.disabled {
+    color: lightgrey;
+}
+
+table.results td, table.results th {
+    text-align: center;
+    border: 1px solid;
 }

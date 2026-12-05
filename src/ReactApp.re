@@ -3,6 +3,13 @@
 let str = React.string;
 let arr = React.array;
 
+module Guess = {
+  type t = {
+    soundSame: bool,
+    positionSame: bool,
+  };
+};
+
 module Letters = {
   type t = string;
   let letters = [|"A", "I", "O", "U", "H", "R", "W", "Y", "X"|];
@@ -15,18 +22,25 @@ module GameSettings = {
     n: int,
     turns: int,
   };
-  let make = (~n=3, ~turns=20, ()) => {
+  let make = (~n, ~turns, ()) => {
     {
       n,
       turns,
     };
   };
   let ofParams = params => {
-    let n = URLSearchParams.get(params, "n")->Option.bind(int_of_string_opt);
+    let n =
+      URLSearchParams.get(params, ~name="n")
+      |> Option.map(int_of_string)
+      |> Option.value(~default=3);
+    Js.log2("params", params);
+    Js.log2("n", n);
     let turns =
-      URLSearchParams.get(params, "turns")->Option.bind(int_of_string_opt);
+      URLSearchParams.get(params, ~name="turns")
+      ->Option.bind(int_of_string_opt)
+      |> Option.value(~default=10);
 
-    make(~n?, ~turns?, ());
+    make(~n, ~turns, ());
   };
 };
 
@@ -58,14 +72,14 @@ module Howl = {
 
 module Grid = {
   [@react.component]
-  let make = (~n=7, ~selected) => {
-    let className = "grid grid-" ++ (n |> Int.to_string);
+  let make = (~side, ~selected) => {
+    let className = "grid grid-" ++ (side |> Int.to_string);
     <div className>
       {Array.init(
-         n * n,
+         side * side,
          x => {
-           let row = x / n;
-           let col = x mod n;
+           let row = x / side;
+           let col = x mod side;
            let selected =
              switch (selected) {
              | None => false
@@ -112,31 +126,12 @@ module StateContext = {
     });
 };
 
-module GuessContext =
-  StateContext.Make({
-    type t = array((bool, bool));
-    let default = [||];
-  });
-
-module SettingsContext =
-  StateContext.Make({
-    type t = GameSettings.t;
-    let default = GameSettings.make();
-  });
-
-module QuizContext =
-  Context.Make({
-    type s = array(((int, int), string));
-    type t = (s, (s => s) => unit);
-    let default = ([||], _ => ());
-  });
-
 module SoundContext =
   Context.Make({
     type t = Js.Dict.t(Howl.t);
     let default =
       Letters.letters
-      |> Array.map(x => (x, Howl.make({src: [|x ++ ".wav"|]})))
+      |> Array.map(x => (x, Howl.make({ src: [|x ++ ".wav"|] })))
       |> Js.Dict.fromArray;
   });
 
@@ -147,18 +142,25 @@ module CenteredBox = {
       <div className="centered-div"> children </div>
     </div>;
 };
+
+module Question = {
+  type t = {
+    sound: Letters.t,
+    position: Positions.t,
+  };
+};
 let makeQuiz =
     (
       ~repeatProbability=1.0 -. 1.0 /. Js.Math.sqrt(2.0),
-      ~nBack=3,
-      ~length=22,
+      ~turns,
+      ~nBack,
       items,
     ) => {
   let nItems = Js.Array.length(items);
-  let result =
-    Array.init(length, _ => {items[Js.Math.random_int(0, nItems)]});
+  let stop = turns + nBack;
+  let result = Array.init(stop, _ => {items[Js.Math.random_int(0, nItems)]});
   let rec f = i =>
-    if (i == length) {
+    if (i == stop) {
       ();
     } else {
       if (i < nBack) {
@@ -195,12 +197,12 @@ module Buttons = {
         | "s"
         | "d"
         | "f"
-        | "g" => onClickSound()
+        | "g" => onClickPosition()
         | "h"
         | "j"
         | "k"
         | "l"
-        | ";" => onClickPosition()
+        | ";" => onClickSound()
         | _ => ()
         };
       };
@@ -213,10 +215,14 @@ module Buttons = {
     });
     <div id="buttons-container">
       <div className="button-wrapper">
-        <button onClick={_ => onClickSound()}> {"Sound" |> str} </button>
+        <button onClick={_ => onClickPosition()}>
+          {"Position (asdf)" |> str}
+        </button>
       </div>
       <div className="button-wrapper">
-        <button onClick={_ => onClickPosition()}> {"Position" |> str} </button>
+        <button onClick={_ => onClickSound()}>
+          {"Sound (jkl;)" |> str}
+        </button>
       </div>
     </div>;
   };
@@ -234,6 +240,23 @@ module AnchorContext =
     let default = "";
   });
 
+module ParamsContext =
+  Context.Make({
+    type t = URLSearchParams.t;
+    let default = URLSearchParams.make("");
+  });
+
+module Title = {
+  [@react.component]
+  let make = (~n, ~turns) => {
+    <h1>
+      {["N = ", string_of_int(n), " Turns = ", string_of_int(turns)]
+       |> StringLabels.concat(~sep="")
+       |> str}
+    </h1>;
+  };
+};
+
 module GamePlayScreen = {
   module State = {
     type t =
@@ -247,15 +270,14 @@ module GamePlayScreen = {
 
   [@react.component]
   let make = () => {
-    let guessContext = GuessContext.useContext();
-    let (settings, _) = SettingsContext.useContext();
+    let settings = ParamsContext.useContext() |> GameSettings.ofParams;
     let sounds = SoundContext.useContext();
-    let (quiz, setQuiz) = QuizContext.useContext();
+    let (quiz, setQuiz) = React.useState(() => [||]);
+    let (guesses, setGuesses) = React.useState(() => []);
 
     let (turn, setTurn) = React.useState(() => 0);
-    let (guesses, setGuesses) = React.useState(() => []);
-    let (soundFlagged, setSoundFlagged) = React.useState(() => false);
-    let (positionFlagged, setPositionFlagged) = React.useState(() => false);
+    let (soundSame, setSoundSame) = React.useState(() => false);
+    let (positionSame, setPositionSame) = React.useState(() => false);
     let (animationState, setAnimationState) =
       React.useState(() => {State.WaitingForStart});
 
@@ -284,9 +306,22 @@ module GamePlayScreen = {
           | Start =>
             setQuiz(_ =>
               ArrayLabels.map2(
-                ~f=(position, letter) => (position, letter),
-                makeQuiz(~length=settings.turns, Positions.positions),
-                makeQuiz(~length=settings.turns, Letters.letters),
+                ~f=
+                  (position, sound) =>
+                    Question.{
+                      position,
+                      sound,
+                    },
+                makeQuiz(
+                  ~turns=settings.turns,
+                  ~nBack=settings.n,
+                  Positions.positions,
+                ),
+                makeQuiz(
+                  ~turns=settings.turns,
+                  ~nBack=settings.n,
+                  Letters.letters,
+                ),
               )
             );
             let timerId =
@@ -303,26 +338,31 @@ module GamePlayScreen = {
                 ~f=() => {
                   setTurn(t => t + 1);
                   setAnimationState(_ =>
-                    if (nextTurn < settings.turns) {
+                    if (nextTurn < settings.turns + settings.n) {
                       Playing;
                     } else {
                       Done;
                     }
                   );
-                  setGuesses(xs => {
-                    let x = (soundFlagged, positionFlagged);
-                    [x, ...xs];
-                  });
+                  if (turn >= settings.n) {
+                    setGuesses(xs => {
+                      let x: Guess.t = {
+                        soundSame,
+                        positionSame,
+                      };
+                      [x, ...xs];
+                    });
+                  };
+                  setSoundSame(_ => {false});
+                  setPositionSame(_ => {false});
                 },
               );
             Some(() => Js.Global.clearTimeout(timerId));
           | Playing =>
-            let (position, letter) = quiz[turn];
+            let { position, sound }: Question.t = quiz[turn];
             setSelectedPosition(_ => Some(position));
-            setSoundFlagged(_ => false);
-            setPositionFlagged(_ => false);
 
-            switch (letter |> Js.Dict.get(sounds)) {
+            switch (sound |> Js.Dict.get(sounds)) {
             | Some(letter) => letter |> Howl.play
             | None => Js.Exn.raiseError("no letter")
             };
@@ -332,10 +372,48 @@ module GamePlayScreen = {
               });
             Some(() => Js.Global.clearTimeout(timerId));
           | Done =>
-            let (_, set) = guessContext;
-            set(_ => guesses |> List.rev |> Array.of_list);
+            let params = URLSearchParams.make("");
+            let quizParam =
+              quiz
+              |> Array.map(({ position, sound }: Question.t) => {
+                   let (x, y) = position;
+                   (x |> string_of_int) ++ (y |> string_of_int) ++ sound;
+                 })
+              |> Array.to_list
+              |> StringLabels.concat(~sep="");
+            params |> URLSearchParams.set(~name="quiz", ~value=quizParam);
 
-            ReasonReactRouter.push("/results");
+            let guessesParam =
+              guesses
+              |> List.rev_map((guess: Guess.t) => {
+                   switch (guess) {
+                   | { positionSame: false, soundSame: false } => "0"
+                   | { positionSame: false, soundSame: true } => "1"
+                   | { positionSame: true, soundSame: false } => "2"
+                   | { positionSame: true, soundSame: true } => "3"
+                   }
+                 })
+              |> StringLabels.concat(~sep="");
+            params
+            |> URLSearchParams.set(~name="guesses", ~value=guessesParam);
+
+            params
+            |> URLSearchParams.set(
+                 ~name="n",
+                 ~value={
+                   settings.n |> string_of_int;
+                 },
+               );
+            params
+            |> URLSearchParams.set(
+                 ~name="turns",
+                 ~value={
+                   settings.turns |> string_of_int;
+                 },
+               );
+            ReasonReactRouter.push(
+              "/results?" ++ (params |> URLSearchParams.toString),
+            );
             None;
           }
         },
@@ -343,7 +421,8 @@ module GamePlayScreen = {
       );
 
     <CenteredBox>
-      <Grid n={settings.n} selected=selectedPosition />
+      <Title n={settings.n} turns={settings.turns} />
+      <Grid side=3 selected=selectedPosition />
       {switch (animationState) {
        | WaitingForStart =>
          <button onClick={_ => {setAnimationState(_ => Countdown(3))}}>
@@ -352,8 +431,8 @@ module GamePlayScreen = {
        | Countdown(n) => n |> string_of_int |> str
        | _ =>
          <Buttons
-           onClickPosition={() => setPositionFlagged(x => !x)}
-           onClickSound={() => setSoundFlagged(x => !x)}
+           onClickPosition={() => setPositionSame(x => {!x})}
+           onClickSound={() => setSoundSame(x => {!x})}
          />
        }}
     </CenteredBox>;
@@ -367,10 +446,249 @@ module NotFound = {
   };
 };
 
+let checkMark = (yes, no, trueAnswer, guessCorrect) =>
+  switch (trueAnswer, guessCorrect) {
+  | (true, true) => yes |> str
+  | (true, false) => React.null
+  | (false, true) => React.null
+  | (false, false) => no |> str
+  };
+
+module Correction = {
+  type t = {
+    nBackSoundHit: bool,
+    nBackPositionHit: bool,
+    soundGuessCorrect: bool,
+    positionGuessCorrect: bool,
+  };
+};
+
 module ResultsPage = {
   [@react.component]
   let make = () => {
-    <p />;
+    let params = ParamsContext.useContext();
+    Js.log2("params", params);
+    let settings = params |> GameSettings.ofParams;
+    Js.log2("settings", settings);
+    let quiz =
+      switch (params |> URLSearchParams.get(~name="quiz")) {
+      | None => Js.Exn.raiseError("no quiz")
+      | Some(q) =>
+        ArrayLabels.init(
+          (q |> String.length) / 3,
+          ~f=i => {
+            let x =
+              q |> StringLabels.sub(~pos=3 * i, ~len=1) |> int_of_string;
+            let y =
+              q |> StringLabels.sub(~pos=3 * i + 1, ~len=1) |> int_of_string;
+            let letter = q |> StringLabels.sub(~pos=3 * i + 2, ~len=1);
+            ((x, y), letter);
+          },
+        )
+      };
+    let guesses =
+      switch (params |> URLSearchParams.get(~name="guesses")) {
+      | None => Js.Exn.raiseError("no guesses")
+      | Some(guesses) =>
+        ArrayLabels.init(guesses |> String.length, ~f=i => {
+          Guess.(
+            switch (StringLabels.get(guesses, i)) {
+            | '0' => {
+                positionSame: false,
+                soundSame: false,
+              }
+            | '1' => {
+                positionSame: false,
+                soundSame: true,
+              }
+            | '2' => {
+                positionSame: true,
+                soundSame: false,
+              }
+            | '3' => {
+                positionSame: true,
+                soundSame: true,
+              }
+            | _ => Js.Exn.raiseError("invalid guesses " ++ guesses)
+            }
+          )
+        })
+      };
+
+    let n = settings.n;
+
+    if (guesses |> Array.length != (quiz |> Array.length) - n) {
+      Js.Exn.raiseError("invalid length");
+    };
+
+    let corrections =
+      ArrayLabels.init(
+        guesses |> Array.length,
+        ~f=i => {
+          open Guess;
+          let { positionSame, soundSame } = guesses[i];
+          let (a, b) = quiz[i];
+          let (c, d) = quiz[i + n];
+          let (a1, a2) = (a == c, b == d);
+          Correction.{
+            nBackPositionHit: a == c,
+            nBackSoundHit: b == d,
+            positionGuessCorrect: positionSame == a1,
+            soundGuessCorrect: soundSame == a2,
+          };
+        },
+      );
+
+    let (positionSum, letterSum) =
+      corrections
+      |> ArrayLabels.fold_left(
+           ~f=
+             ((a, b), correction: Correction.t) =>
+               (
+                 a
+                 + (
+                   if (correction.positionGuessCorrect) {
+                     1;
+                   } else {
+                     0;
+                   }
+                 ),
+                 b
+                 + (
+                   if (correction.soundGuessCorrect) {
+                     1;
+                   } else {
+                     0;
+                   }
+                 ),
+               ),
+           ~init=(0, 0),
+         );
+
+    let checkMark = checkMark({js|✅|js}, {js|❌|js});
+    <div>
+      <table className="results">
+        <thead>
+          <tr>
+            <th> {"Turn" |> str} </th>
+            <th> {"Position" |> str} </th>
+            <th> {"Letter" |> str} </th>
+            <th> {"Position Guess" |> str} </th>
+            <th> {"Letter Guess" |> str} </th>
+          </tr>
+        </thead>
+        <tbody>
+          {quiz
+           |> Array.mapi((i, item) => {
+                let ((x, y), letter) = item;
+                let nBack =
+                  if (i >= n) {
+                    Some(quiz[i - n]);
+                  } else {
+                    None;
+                  };
+
+                let (positionSame, letterSame) =
+                  switch (nBack) {
+                  | None => (false, false)
+                  | Some((p, l)) => (p == (x, y), l == letter)
+                  };
+
+                let x = string_of_int(x);
+                let y = string_of_int(y);
+                let correction: option(Correction.t) =
+                  if (i >= n) {
+                    Some(corrections[i - n]);
+                  } else {
+                    None;
+                  };
+                let (positionCorrectClassName, soundCorrectClassName) =
+                  correction
+                  |> Option.map((c: Correction.t) =>
+                       (
+                         if (c.positionGuessCorrect) {
+                           " correct-true";
+                         } else {
+                           " correct-false";
+                         },
+                         if (c.soundGuessCorrect) {
+                           " correct-true";
+                         } else {
+                           " correct-false";
+                         },
+                       )
+                     )
+                  |> Option.value(
+                       ~default=(
+                         " correct-irrelevant",
+                         " correct-irrelevant",
+                       ),
+                     );
+                <tr
+                  key={i |> string_of_int}
+                  className={
+                              if (i >= n) {
+                                "enabled";
+                              } else {
+                                "disabled";
+                              }
+                            }>
+                  <td>
+                    {if (i < n) {
+                       React.null;
+                     } else {
+                       i - n |> React.int;
+                     }}
+                  </td>
+                  <td
+                    className={
+                      "position same-"
+                      ++ string_of_bool(positionSame)
+                      ++ positionCorrectClassName
+                    }>
+                    {["(", x, ", ", y, ")"]
+                     |> StringLabels.concat(~sep="")
+                     |> str}
+                  </td>
+                  <td
+                    className={
+                      "letter same-"
+                      ++ string_of_bool(letterSame)
+                      ++ " correct-"
+                      ++ soundCorrectClassName
+                    }>
+                    {letter |> str}
+                  </td>
+                  {if (i >= n) {
+                     let correction = corrections[i - n];
+                     <>
+                       <td className="position-guess">
+                         {checkMark(
+                            positionSame,
+                            correction.positionGuessCorrect,
+                          )}
+                       </td>
+                       <td className="letter-guess">
+                         {checkMark(letterSame, correction.soundGuessCorrect)}
+                       </td>
+                     </>;
+                   } else {
+                     React.null;
+                   }}
+                </tr>;
+              })
+           |> arr}
+        </tbody>
+        <tfoot>
+          <tr>
+            <th colSpan=3> {"Sum" |> str} </th>
+            <th> {positionSum |> React.int} </th>
+            <th> {letterSum |> React.int} </th>
+          </tr>
+        </tfoot>
+      </table>
+      <a href="/play"> {"Play" |> str} </a>
+    </div>;
   };
 };
 
@@ -378,25 +696,18 @@ module App = {
   [@react.component]
   let make = () => {
     let url = ReasonReactRouter.useUrl();
-    let settings =
-      React.useState(() =>
-        url.search |> URLSearchParams.make |> GameSettings.ofParams
-      );
-    let quizState = React.useState(() => [||]);
 
-    <SettingsContext value=settings>
-      <QuizContext value=quizState>
-        <PathContext value={url.path}>
-          <AnchorContext value={url.hash}>
-            {switch (url.path) {
-             | ["play"] => <GamePlayScreen />
-             | ["results"] => <ResultsPage />
-             | _ => <NotFound />
-             }}
-          </AnchorContext>
-        </PathContext>
-      </QuizContext>
-    </SettingsContext>;
+    <PathContext value={url.path}>
+      <AnchorContext value={url.hash}>
+        <ParamsContext value={url.search |> URLSearchParams.make}>
+          {switch (url.path) {
+           | ["play"] => <GamePlayScreen />
+           | ["results"] => <ResultsPage />
+           | _ => <NotFound />
+           }}
+        </ParamsContext>
+      </AnchorContext>
+    </PathContext>;
   };
 };
 
