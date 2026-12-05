@@ -1,5 +1,11 @@
 
-DUNE := opam exec -- dune
+# Use the local opam switch (_opam) of this checkout if present, otherwise
+# the one in the main checkout (so git worktrees share it). Override with
+# `make OPAM_SWITCH=<name-or-dir>`.
+OPAM_SWITCH ?= $(if $(wildcard $(CURDIR)/_opam),$(CURDIR),$(abspath $(dir $(shell git rev-parse --path-format=absolute --git-common-dir))))
+OPAM := opam
+OPAM_EXEC := $(OPAM) exec --switch=$(OPAM_SWITCH) --set-switch --
+DUNE := $(OPAM_EXEC) dune
 REACT_APP := _build/default/src/output/src/ReactApp.js
 
 SRC := src/dune lib/dune $(wildcard src/*.ml) $(wildcard src/*.re) $(wildcard lib/*.ml) $(wildcard lib/*.re) src/app.css
@@ -23,7 +29,7 @@ dual_n_back.opam: dune-project
 
 .PHONY: deps
 deps:	dual_n_back.opam
-	opam install . --deps-only --with-dev-setup --with-test
+	$(OPAM) install --switch=$(OPAM_SWITCH) . --deps-only --with-dev-setup --with-test
 
 .PHONY: watch
 watch:
