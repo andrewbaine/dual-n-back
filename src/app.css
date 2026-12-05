@@ -107,3 +107,19 @@ table.results td, table.results th {
     text-align: center;
     border: 1px solid;
 }
+
+form.settings {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+form.settings .form-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 20px;
+}
+
+form.settings input {
+    width: 6em;
+}

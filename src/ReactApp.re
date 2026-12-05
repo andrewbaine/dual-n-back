@@ -21,26 +21,25 @@ module GameSettings = {
   type t = {
     n: int,
     turns: int,
+    delay: int,
   };
-  let make = (~n, ~turns, ()) => {
+  let make = (~n, ~turns, ~delay, ()) => {
     {
       n,
       turns,
+      delay,
     };
   };
+  let getInt = (params, ~name, ~default, ~min) =>
+    URLSearchParams.get(params, ~name)
+    ->Option.bind(int_of_string_opt)
+    |> Option.value(~default)
+    |> max(min);
   let ofParams = params => {
-    let n =
-      URLSearchParams.get(params, ~name="n")
-      |> Option.map(int_of_string)
-      |> Option.value(~default=3);
-    Js.log2("params", params);
-    Js.log2("n", n);
-    let turns =
-      URLSearchParams.get(params, ~name="turns")
-      ->Option.bind(int_of_string_opt)
-      |> Option.value(~default=10);
-
-    make(~n, ~turns, ());
+    let n = getInt(params, ~name="n", ~default=3, ~min=1);
+    let turns = getInt(params, ~name="turns", ~default=10, ~min=1);
+    let delay = getInt(params, ~name="delay", ~default=3000, ~min=100);
+    make(~n, ~turns, ~delay, ());
   };
 };
 
@@ -283,7 +282,7 @@ module GamePlayScreen = {
 
     let countdownDelay = 1000;
     let startDelay = 3000;
-    let playDelay = 3000;
+    let playDelay = settings.delay;
     let gapDelay = 500;
 
     let (selectedPosition, setSelectedPosition) = React.useState(() => None);
@@ -293,6 +292,7 @@ module GamePlayScreen = {
           switch (animationState) {
           | WaitingForStart => None
           | Countdown(n) =>
+            n == 0 ? Tones.beep() : Tones.tick();
             let nextState =
               switch (n) {
               | 0 => State.Start
@@ -411,6 +411,11 @@ module GamePlayScreen = {
                    settings.turns |> string_of_int;
                  },
                );
+            params
+            |> URLSearchParams.set(
+                 ~name="delay",
+                 ~value=settings.delay |> string_of_int,
+               );
             ReasonReactRouter.push(
               "/results?" ++ (params |> URLSearchParams.toString),
             );
@@ -425,7 +430,11 @@ module GamePlayScreen = {
       <Grid side=3 selected=selectedPosition />
       {switch (animationState) {
        | WaitingForStart =>
-         <button onClick={_ => {setAnimationState(_ => Countdown(3))}}>
+         <button
+           onClick={_ => {
+             Tones.unlock();
+             setAnimationState(_ => Countdown(3));
+           }}>
            {"Begin" |> str}
          </button>
        | Countdown(n) => n |> string_of_int |> str
@@ -443,6 +452,44 @@ module NotFound = {
   [@react.component]
   let make = () => {
     <p> {"Not Found" |> str} </p>;
+  };
+};
+
+module SettingsForm = {
+  [@react.component]
+  let make = () => {
+    let settings = ParamsContext.useContext() |> GameSettings.ofParams;
+    let field = (~name, ~label, ~min, ~value) =>
+      <div className="form-row">
+        <label htmlFor=name> {label |> str} </label>
+        <input
+          id=name
+          name
+          type_="number"
+          min
+          required=true
+          defaultValue={value |> string_of_int}
+        />
+      </div>;
+    <CenteredBox>
+      <h1> {"Dual N-Back" |> str} </h1>
+      <form className="settings" action="/play" method="get">
+        {field(~name="n", ~label="N", ~min="1", ~value=settings.n)}
+        {field(
+           ~name="turns",
+           ~label="Turns",
+           ~min="1",
+           ~value=settings.turns,
+         )}
+        {field(
+           ~name="delay",
+           ~label="Delay (ms)",
+           ~min="100",
+           ~value=settings.delay,
+         )}
+        <button type_="submit"> {"Play" |> str} </button>
+      </form>
+    </CenteredBox>;
   };
 };
 
@@ -467,9 +514,7 @@ module ResultsPage = {
   [@react.component]
   let make = () => {
     let params = ParamsContext.useContext();
-    Js.log2("params", params);
     let settings = params |> GameSettings.ofParams;
-    Js.log2("settings", settings);
     let quiz =
       switch (params |> URLSearchParams.get(~name="quiz")) {
       | None => Js.Exn.raiseError("no quiz")
@@ -687,7 +732,21 @@ module ResultsPage = {
           </tr>
         </tfoot>
       </table>
-      <a href="/play"> {"Play" |> str} </a>
+      <a
+        href={
+          "/?"
+          ++ (
+            [
+              ("n", n),
+              ("turns", settings.turns),
+              ("delay", settings.delay),
+            ]
+            |> List.map(((k, v)) => k ++ "=" ++ string_of_int(v))
+            |> StringLabels.concat(~sep="&")
+          )
+        }>
+        {"Play again" |> str}
+      </a>
     </div>;
   };
 };
@@ -701,6 +760,7 @@ module App = {
       <AnchorContext value={url.hash}>
         <ParamsContext value={url.search |> URLSearchParams.make}>
           {switch (url.path) {
+           | [] => <SettingsForm />
            | ["play"] => <GamePlayScreen />
            | ["results"] => <ResultsPage />
            | _ => <NotFound />
